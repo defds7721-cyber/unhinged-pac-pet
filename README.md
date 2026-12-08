@@ -1,29 +1,24 @@
 # unhinged-pac-pet
 
-a small terminal tamagotchi for arch linux.
+terminal tamagotchi for arch linux. feeds on `sudo pacman -Syu`. dies at 50+ outdated packages until upgraded.
+терминальный тамагочи для arch linux. кормится через `sudo pacman -Syu`. дохнет при 50+ устаревших пакетах до обновления.
 
-it sits in your shell prompt and feeds on real `sudo pacman -Syu` upgrades. if you let your packages get outdated (50+ pending updates), it dies until you upgrade your system.
-
-## install
-
-```bash
-curl -sL https://githubusercontent.com | bash
-```
-
-## how it works
-
-- runs `checkupdates` (from `pacman-contrib`) in the background with a 2-hour local json cache, so it won't spam arch mirrors or touch your sync db.
-- uses a pacman post-transaction hook (`/etc/pacman.d/hooks/99-pac-pet.hook`) to feed the pet whenever you install or upgrade packages.
-
-## commands
-
-- `pet` - show pet
-- `pet en` / `pet ru` - switch language
-- `pet sync` - force refresh cache
-- `pet help` - show commands
-
-## uninstall
+## install / установка
 
 ```bash
-rm -f ~/.local/bin/pet ~/.local/bin/PET ~/.local/share/arch_pac_pet.json && sudo rm -f /etc/pacman.d/hooks/99-pac-pet.hook && sed -i '/^pet\$/d' ~/.bashrc ~/.zshrc 2>/dev/null || true
-```
+curl -sL [https://raw.githubusercontent.com/defds7721-cyber/unhinged-pac-pet/main/install.sh](https://raw.githubusercontent.com/defds7721-cyber/unhinged-pac-pet/main/install.sh) | bash
+
+how it works / как работает
+ * background checkupdates (pacman-contrib) with a 2-hour cache (~/.local/share/arch_pac_pet.json).
+ * фоновый checkupdates (pacman-contrib) с кэшем на 2 часа (~/.local/share/arch_pac_pet.json).
+ * pacman hook (/etc/pacman.d/hooks/99-pac-pet.hook) feeds and levels up the pet on upgrades.
+ * хук pacman (/etc/pacman.d/hooks/99-pac-pet.hook) кормит и повышает уровень при обновлении пакетов.
+ * runs in interactive shells only ([[ $- == *i* ]] && pet) in .bashrc / .zshrc.
+ * запускается только в интерактивных шеллах ([[ $- == *i* ]] && pet) в .bashrc / .zshrc.
+commands / команды
+ * pet — show pet / показать питомца
+ * pet en / pet ru — language / язык
+ * pet sync — force cache refresh / обновить кэш
+ * pet help — help / справка
+uninstall / удаление
+curl -sL [https://raw.githubusercontent.com/defds7721-cyber/unhinged-pac-pet/main/uninstall.sh](https://raw.githubusercontent.com/defds7721-cyber/unhinged-pac-pet/main/uninstall.sh) | bash
