@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 YELLOW='\033[1;33m'
 GREEN='\033[1;32m'
@@ -18,7 +18,11 @@ sudo pacman -S --needed --noconfirm pacman-contrib
 mkdir -p "$HOME/.local/bin"
 cat << 'EOF' > "$HOME/.local/bin/pet"
 #!/usr/bin/env python3
-import os, sys, time, json, subprocess
+import os
+import sys
+import time
+import json
+import subprocess
 
 STATE_FILE = os.path.expanduser("~/.local/share/arch_pac_pet.json")
 PACMAN_LOG = "/var/log/pacman.log"
@@ -58,37 +62,100 @@ TEXTS = {
     }
 }
 
+def default_state():
+    last_feed = os.path.getmtime(PACMAN_LOG) if os.path.exists(PACMAN_LOG) else time.time()
+    return {
+        "last_feed": last_feed,
+        "last_log_mtime": last_feed,
+        "eaten": 1,
+        "lang": "en",
+        "outdated": 0,
+        "last_check": 0
+    }
+
 def load_state():
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    base = default_state()
     if os.path.exists(STATE_FILE):
         try:
-            with open(STATE_FILE, "r") as f:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
                 st = json.load(f)
-                st.setdefault("lang", "en")
-                st.setdefault("outdated", 0)
-                st.setdefault("last_check", 0)
-                st.setdefault("eaten", 1)
-                st.setdefault("last_feed", time.time())
+            if isinstance(st, dict):
+                for k, v in base.items():
+                    st.setdefault(k, v)
+                if st["lang"] not in TEXTS:
+                    st["lang"] = "en"
+                try:
+                    st["outdated"] = max(0, int(st.get("outdated", 0)))
+                except (TypeError, ValueError):
+                    st["outdated"] = 0
+                try:
+                    st["eaten"] = max(1, int(st.get("eaten", 1)))
+                except (TypeError, ValueError):
+                    st["eaten"] = 1
                 return st
         except Exception:
             pass
-    last_feed = os.path.getmtime(PACMAN_LOG) if os.path.exists(PACMAN_LOG) else time.time()
-    state = {"last_feed": last_feed, "eaten": 1, "lang": "en", "outdated": 0, "last_check": 0}
-    save_state(state)
-    return state
+    save_state(base)
+    return base
 
 def save_state(state):
-    with open(STATE_FILE, "w") as f:
-        json.dump(state, f)
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    tmp_path = f"{STATE_FILE}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, STATE_FILE)
+
+def update_fields(updates):
+    st = load_state()
+    st.update(updates)
+    save_state(st)
+    return st
 
 def refresh_cache_bg():
-    cmd = (
-        f"OUT=$(checkupdates 2>/dev/null | wc -l); "
-        f"python3 -c 'import json,time; p=\"{STATE_FILE}\"; "
-        f"d=json.load(open(p)); d[\"outdated\"]='\"$OUT\"'; d[\"last_check\"]=time.time(); "
-        f"json.dump(d, open(p,\"w\"))'"
+    code = (
+        "import json, os, subprocess, time\n"
+        f"path = {STATE_FILE!r}\n"
+        "try:\n"
+        "    out = subprocess.check_output(['checkupdates'], stderr=subprocess.DEVNULL, text=True)\n"
+        "    count = len([line for line in out.splitlines() if line.strip()])\n"
+        "except subprocess.CalledProcessError as e:\n"
+        "    # checkupdates возвращает код 2, когда обновлений нет\n"
+        "    count = 0 if e.returncode == 2 else None\n"
+        "except Exception:\n"
+        "    count = None\n"
+        "try:\n"
+        "    with open(path, 'r', encoding='utf-8') as f:\n"
+        "        st = json.load(f)\n"
+        "except Exception:\n"
+        "    st = {}\n"
+        "if count is not None:\n"
+        "    st['outdated'] = max(0, int(count))\n"
+        "st['last_check'] = time.time()\n"
+        "tmp = f'{path}.bg.{os.getpid()}'\n"
+        "with open(tmp, 'w', encoding='utf-8') as f:\n"
+        "    json.dump(st, f, ensure_ascii=False, indent=2)\n"
+        "os.replace(tmp, path)\n"
     )
-    subprocess.Popen(["bash", "-c", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen(
+        ["python3", "-c", code],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True
+    )
+
+def apply_feed(st, log_mtime=None):
+    now = time.time()
+    st["last_feed"] = now
+    if log_mtime is not None:
+        st["last_log_mtime"] = log_mtime
+    elif os.path.exists(PACMAN_LOG):
+        st["last_log_mtime"] = os.path.getmtime(PACMAN_LOG)
+    st["last_check"] = now
+    st["outdated"] = 0
+    st["eaten"] = int(st.get("eaten", 0)) + 1
+    save_state(st)
+    return st
 
 st = load_state()
 arg = sys.argv[1].lower() if len(sys.argv) > 1 else ""
@@ -104,39 +171,39 @@ if arg in ("help", "-h", "--help", "?"):
     sys.exit(0)
 
 if arg in ("en", "ru"):
-    st["lang"] = arg
-    save_state(st)
+    update_fields({"lang": arg})
     print(f"{GREEN}✔ {TEXTS[arg]['lang_set']}{NC}")
     sys.exit(0)
 
 t = TEXTS[st.get("lang", "en")]
 
 if arg == "--feed":
-    st["last_feed"] = time.time()
-    st["last_check"] = time.time()
-    st["outdated"] = 0
-    st["eaten"] = st.get("eaten", 0) + 1
-    save_state(st)
+    st = apply_feed(st)
     print(f"{YELLOW}● {GREEN}{t['fed']} {st['eaten']}{NC}")
     sys.exit(0)
 
 if os.path.exists(PACMAN_LOG):
     log_mtime = os.path.getmtime(PACMAN_LOG)
-    if log_mtime > st["last_feed"]:
-        st["last_feed"] = log_mtime
-        st["outdated"] = 0
-        st["last_check"] = time.time()
-        st["eaten"] = st.get("eaten", 0) + 1
-        save_state(st)
+    prev_log_mtime = float(st.get("last_log_mtime", st.get("last_feed", 0)))
+    if log_mtime > prev_log_mtime + 1e-6:
+        st = apply_feed(st, log_mtime=log_mtime)
 
 now = time.time()
+sync_requested = arg in ("--sync", "sync")
 
-if now - st.get("last_check", 0) > CACHE_TTL or arg in ("--sync", "sync"):
-    st["last_check"] = now
-    save_state(st)
+if now - float(st.get("last_check", 0)) > CACHE_TTL or sync_requested:
+    update_fields({"last_check": now})
     refresh_cache_bg()
+    if sync_requested:
+        # Небольшое ожидание, чтобы свежий кэш успел обновиться при ручном вызове
+        for _ in range(20):
+            time.sleep(0.25)
+            cur = load_state()
+            if float(cur.get("last_check", 0)) > now:
+                st = cur
+                break
 
-outdated = int(st.get("outdated", 0))
+outdated = max(0, int(st.get("outdated", 0)))
 
 if outdated >= MAX_OUTDATED:
     print(f"\n   {RED}☠ {t['rip_top']} {outdated} pkg{NC}")
@@ -169,14 +236,13 @@ EOF
 chmod +x "$HOME/.local/bin/pet"
 ln -sf "$HOME/.local/bin/pet" "$HOME/.local/bin/PET"
 
-# 3. Вешаем системный хук pacman для авто-кормёжки
+# 3. Вешаем системный хук pacman для авто-кормёжки при обновлении пакетов
 echo -e "${CYAN}:: Setting up pacman hook...${NC}"
 sudo mkdir -p /etc/pacman.d/hooks
-CURRENT_USER=$(whoami)
-USER_HOME="$HOME"
-sudo bash -c "cat << EOF > /etc/pacman.d/hooks/99-pac-pet.hook
+TARGET_UID=$(id -u)
+TARGET_USER=$(id -un)
+sudo tee /etc/pacman.d/hooks/99-pac-pet.hook > /dev/null << EOF
 [Trigger]
-Operation = Install
 Operation = Upgrade
 Type = Package
 Target = *
@@ -184,18 +250,21 @@ Target = *
 [Action]
 Description = Feeding your terminal Pac-Pet...
 When = PostTransaction
-Exec = /usr/bin/su - $CURRENT_USER -c '$USER_HOME/.local/bin/pet --feed'
-EOF"
+Exec = /usr/bin/runuser -u ${TARGET_USER} -- env HOME=${HOME} XDG_RUNTIME_DIR=/run/user/${TARGET_UID} ${HOME}/.local/bin/pet --feed
+EOF
 
-# 4. Добавляем PATH и автозапуск в .bashrc и .zshrc (если установлен zsh)
+# 4. Добавляем PATH и автозапуск в интерактивных сессиях .bashrc и .zshrc
+SNIPPET_PATH='export PATH="$HOME/.local/bin:$PATH"'
+SNIPPET_PET='[[ $- == *i* ]] && pet'
+
 for RC in "$HOME/.bashrc" "$HOME/.zshrc"; do
     if [ -f "$RC" ]; then
-        grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' "$RC" || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$RC"
-        grep -qxF 'pet' "$RC" || echo 'pet' >> "$RC"
+        grep -qxF "$SNIPPET_PATH" "$RC" || echo "$SNIPPET_PATH" >> "$RC"
+        # Удаляем старый безусловный 'pet', если он был добавлен ранее
+        sed -i '/^pet$/d' "$RC"
+        grep -qxF "$SNIPPET_PET" "$RC" || echo "$SNIPPET_PET" >> "$RC"
     fi
 done
 
 echo -e "${GREEN}✔ Installed! Type 'pet help' for commands.${NC}"
 "$HOME/.local/bin/pet" sync
-sleep 1
-"$HOME/.local/bin/pet"
